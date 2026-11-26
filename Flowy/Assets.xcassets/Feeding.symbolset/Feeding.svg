@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="3300" height="2200" viewBox="0 0 3300 2200">
+  <g id="Notes">
+    <text id="template-version" x="0" y="0">Template v.1.0</text>
+  </g>
+  <g id="Guides">
+    <line id="Baseline-S" x1="263" y1="696" x2="3037" y2="696"/>
+    <line id="Capline-S" x1="263" y1="625.5" x2="3037" y2="625.5"/>
+    <line id="Baseline-M" x1="263" y1="1126" x2="3037" y2="1126"/>
+    <line id="Capline-M" x1="263" y1="1055.5" x2="3037" y2="1055.5"/>
+    <line id="Baseline-L" x1="263" y1="1556" x2="3037" y2="1556"/>
+    <line id="Capline-L" x1="263" y1="1485.5" x2="3037" y2="1485.5"/>
+  </g>
+  <g id="Symbols">
+    <g id="Regular-M" transform="translate(1385 1126) scale(3)">
+      <path d="M12.75-1.25C12.75-.55 13.3 0 14 0C14.7 0 15.25-.55 15.25-1.25V-10.5C23.5-10.15 28.5-16.05 28.5-24.5C20.3-24.85 15.1-21.4 14-15.1C12.9-21.4 7.7-24.85-.5-24.5C-.5-16.05 4.5-10.15 12.75-10.5Z"/>
+    </g>
+  </g>
+</svg>
