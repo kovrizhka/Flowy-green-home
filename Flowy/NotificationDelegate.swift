@@ -6,7 +6,12 @@ import UserNotifications
 @MainActor
 final class ReminderRoute {
     static let shared = ReminderRoute()
-    var taskID: UUID?
+    var destination: CareReminderDestination?
+}
+
+struct CareReminderDestination: Equatable {
+    let taskID: UUID
+    var day: Date?
 }
 
 final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
@@ -26,7 +31,9 @@ final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         guard let value = response.notification.request.content.userInfo["taskID"] as? String,
               let taskID = UUID(uuidString: value) else { return }
         await MainActor.run {
-            ReminderRoute.shared.taskID = taskID
+            let day = (response.notification.request.content.userInfo["taskDay"] as? Double)
+                .map { Date(timeIntervalSince1970: $0) }
+            ReminderRoute.shared.destination = CareReminderDestination(taskID: taskID, day: day)
         }
     }
 }

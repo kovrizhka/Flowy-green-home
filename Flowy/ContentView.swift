@@ -31,8 +31,10 @@ struct ContentView: View {
     private let month = CalendarMonth()
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 7)
 
-    private var tasksByDay: [Date: [CareTask]] {
-        Dictionary(grouping: tasks) { month.calendar.startOfDay(for: $0.day) }
+    private func occurrences(on date: Date) -> [CareTaskOccurrence] {
+        let day = month.calendar.startOfDay(for: date)
+        return tasks.filter { $0.occurs(on: day, calendar: month.calendar) }
+            .map { CareTaskOccurrence(task: $0, day: day) }
     }
 
     var body: some View {
@@ -54,13 +56,18 @@ struct ContentView: View {
             if phase == .active {
                 today = .now
                 openRequestedTask()
+                Task { await refreshReminders() }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             today = .now
+            Task { await refreshReminders() }
         }
-        .onChange(of: reminderRoute.taskID) { _, _ in openRequestedTask() }
-        .task { openRequestedTask() }
+        .onChange(of: reminderRoute.destination) { _, _ in openRequestedTask() }
+        .task {
+            openRequestedTask()
+            await refreshReminders()
+        }
         .sheet(item: $editor, onDismiss: openRequestedTask) { route in
             CareTaskEditor(date: route.date, task: route.task) { day in
                 selectedDate = day
@@ -115,8 +122,7 @@ struct ContentView: View {
     }
 
     private var calendarCard: some View {
-        let groupedTasks = tasksByDay
-        return VStack(spacing: 18) {
+        VStack(spacing: 18) {
             HStack(spacing: 4) {
                 Text(month.title(for: displayedMonth))
                     .font(.system(.title2, design: .rounded, weight: .semibold))
@@ -145,7 +151,7 @@ struct ContentView: View {
                 }
 
                 CalendarMonthPager(selection: $displayedMonth, calendar: month.calendar, reduceMotion: reduceMotion) { date in
-                    monthGrid(for: date, groupedTasks: groupedTasks)
+                    monthGrid(for: date)
                 }
                 .frame(height: CalendarLayout.gridHeight)
                 .clipped()
@@ -173,9 +179,9 @@ struct ContentView: View {
     }
 
     private var selectedDay: some View {
-        let dayTasks = (tasksByDay[month.calendar.startOfDay(for: selectedDate)] ?? []).sorted {
+        let dayTasks = occurrences(on: selectedDate).sorted {
             if $0.isCompleted != $1.isCompleted { return !$0.isCompleted }
-            return $0.createdAt < $1.createdAt
+            return $0.task.createdAt < $1.task.createdAt
         }
         return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline) {
@@ -216,11 +222,13 @@ struct ContentView: View {
                 emptyDay
             } else {
                 VStack(spacing: 10) {
-                    ForEach(dayTasks) { task in
-                        CareTaskRow(task: task, onToggle: { toggle(task) }, onEdit: {
-                            editor = CareTaskEditorRoute(date: task.day, task: task)
-                        }, onDelete: { delete(task) })
-                        .disabled(updatingTaskIDs.contains(task.id))
+                    ForEach(dayTasks) { occurrence in
+                        CareTaskRow(occurrence: occurrence, onToggle: { toggle(occurrence) }, onEdit: {
+                            editor = CareTaskEditorRoute(date: occurrence.day, task: occurrence.task)
+                        }, onDelete: { delete(occurrence) }, onDeleteSeries: {
+                            delete(occurrence, entireSeries: true)
+                        })
+                        .disabled(updatingTaskIDs.contains(occurrence.task.id))
                     }
                 }
             }
@@ -258,9 +266,9 @@ struct ContentView: View {
             showsSupportInfo = true
         } label: {
             Label("Поддержать", systemImage: "heart")
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
+                .font(.caption2.weight(.medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
                 .background(Color.accentColor.opacity(0.07), in: Capsule())
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
@@ -269,10 +277,8 @@ struct ContentView: View {
         .foregroundStyle(Color.accentColor)
         .accessibilityLabel("Поддержать развитие Flowy")
         .accessibilityIdentifier("app.support")
-        .alert("Поддержать Flowy", isPresented: $showsSupportInfo) {
-            Button("Понятно", role: .cancel) { }
-        } message: {
-            Text("Спасибо за желание поддержать Flowy! Приём донатов пока недоступен.")
+        .sheet(isPresented: $showsSupportInfo) {
+            SupportSheet()
         }
         .frame(maxWidth: .infinity)
     }
@@ -305,7 +311,7 @@ struct ContentView: View {
         }
     }
 
-    private func monthGrid(for monthDate: Date, groupedTasks: [Date: [CareTask]]) -> some View {
+    private func monthGrid(for monthDate: Date) -> some View {
         let days = month.days(inMonth: monthDate)
         return VStack(spacing: CalendarLayout.rowSpacing) {
             ForEach(0..<6, id: \.self) { row in
@@ -313,18 +319,18 @@ struct ContentView: View {
                     ForEach(0..<7, id: \.self) { column in
                         let date = days[row * 7 + column]
                         dayButton(for: date, inMonth: monthDate,
-                                  tasks: groupedTasks[month.calendar.startOfDay(for: date)] ?? [])
+                                  tasks: occurrences(on: date))
                     }
                 }
             }
         }
     }
 
-    private func dayButton(for date: Date, inMonth monthDate: Date, tasks: [CareTask]) -> some View {
+    private func dayButton(for date: Date, inMonth monthDate: Date, tasks: [CareTaskOccurrence]) -> some View {
         let isSelected = month.calendar.isDate(date, inSameDayAs: selectedDate)
         let isToday = month.calendar.isDate(date, inSameDayAs: today)
         let isInMonth = month.calendar.isDate(date, equalTo: monthDate, toGranularity: .month)
-        let kinds = CareKind.allCases.filter { kind in tasks.contains { $0.kind == kind } }
+        let kinds = CareKind.allCases.filter { kind in tasks.contains { $0.task.kind == kind } }
         let hasPendingTasks = tasks.contains { !$0.isCompleted }
         let busyColor = kinds.count == 1 ? kinds[0].color : Color.accentColor
         let selectedInk = Color(uiColor: .systemBackground)
@@ -377,9 +383,10 @@ struct ContentView: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func toggle(_ task: CareTask) {
+    private func toggle(_ occurrence: CareTaskOccurrence) {
+        let task = occurrence.task
         guard !updatingTaskIDs.contains(task.id) else { return }
-        task.isCompleted.toggle()
+        task.toggleCompletion(on: occurrence.day, calendar: month.calendar)
         do {
             try modelContext.save()
         } catch {
@@ -388,28 +395,37 @@ struct ContentView: View {
             return
         }
         let id = task.id
-        let plan = task.reminderPlan
         updatingTaskIDs.insert(id)
         Task {
             defer { updatingTaskIDs.remove(id) }
-            do {
-                try await CareReminderService.shared.update(plan)
-            } catch {
-                CareReminderService.shared.cancel(id)
-                showTaskError("Дело сохранено, но напоминание включить не удалось. \(error.localizedDescription)")
-            }
+            await refreshReminders(showErrors: true)
         }
     }
 
-    private func delete(_ task: CareTask) {
-        let id = task.id
-        modelContext.delete(task)
+    private func delete(_ occurrence: CareTaskOccurrence, entireSeries: Bool = false) {
+        let task = occurrence.task
+        if task.repeats && !entireSeries {
+            task.excludeOccurrence(on: occurrence.day, calendar: month.calendar)
+        } else {
+            modelContext.delete(task)
+        }
         do {
             try modelContext.save()
-            CareReminderService.shared.cancel(id)
+            Task { await refreshReminders(showErrors: true) }
         } catch {
             modelContext.rollback()
             showTaskError("Не получилось удалить дело. Попробуй ещё раз.")
+        }
+    }
+
+    private func refreshReminders(showErrors: Bool = false) async {
+        do {
+            let savedTasks = try modelContext.fetch(FetchDescriptor<CareTask>())
+            try await CareReminderService.shared.synchronize(savedTasks)
+        } catch {
+            if showErrors {
+                showTaskError("Изменения сохранены, но обновить напоминания не удалось. \(error.localizedDescription)")
+            }
         }
     }
 
@@ -419,12 +435,14 @@ struct ContentView: View {
     }
 
     private func openRequestedTask() {
-        guard editor == nil, let taskID = reminderRoute.taskID else { return }
-        reminderRoute.taskID = nil
-        guard let task = tasks.first(where: { $0.id == taskID }) else { return }
-        selectedDate = task.day
-        showMonth(containing: task.day)
-        editor = CareTaskEditorRoute(date: task.day, task: task)
+        guard editor == nil, let destination = reminderRoute.destination else { return }
+        reminderRoute.destination = nil
+        guard let task = tasks.first(where: { $0.id == destination.taskID }) else { return }
+        let day = destination.day ?? task.day
+        guard task.occurs(on: day, calendar: month.calendar) else { return }
+        selectedDate = day
+        showMonth(containing: day)
+        editor = CareTaskEditorRoute(date: day, task: task)
     }
 
     private func showToday() {

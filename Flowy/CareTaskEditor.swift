@@ -18,6 +18,8 @@ struct CareTaskEditor: View {
     @State private var notes: String
     @State private var date: Date
     @State private var kind: CareKind
+    @State private var repeatRule: CareRepeatRule
+    @State private var repeatInterval: Int
     @State private var reminderEnabled: Bool
     @State private var reminderTime: Date
     @State private var isSaving = false
@@ -27,11 +29,13 @@ struct CareTaskEditor: View {
     @State private var permissionDenied = false
 
     private let task: CareTask?
+    private let occurrenceDate: Date
     private let onSave: (Date) -> Void
     private let calendar = CalendarMonth().calendar
 
     init(date: Date, task: CareTask? = nil, onSave: @escaping (Date) -> Void) {
         self.task = task
+        self.occurrenceDate = date
         self.onSave = onSave
         let calendar = CalendarMonth().calendar
         let day = task?.day ?? date
@@ -42,6 +46,8 @@ struct CareTaskEditor: View {
         _notes = State(initialValue: task?.notes ?? "")
         _date = State(initialValue: day)
         _kind = State(initialValue: task?.kind ?? .watering)
+        _repeatRule = State(initialValue: task?.repeatRule ?? .none)
+        _repeatInterval = State(initialValue: max(1, min(task?.repeatInterval ?? 7, 365)))
         _reminderEnabled = State(initialValue: task?.reminderAt != nil)
         _reminderTime = State(initialValue: task?.reminderAt ?? defaultTime)
     }
@@ -76,9 +82,31 @@ struct CareTaskEditor: View {
                     optionalSectionHeader("Растение")
                 }
 
-                Section("Когда") {
-                    DatePicker("Дата", selection: $date, displayedComponents: .date)
+                Section {
+                    DatePicker(repeatRule == .none ? "Дата" : "Начало повторений", selection: $date, displayedComponents: .date)
                         .accessibilityIdentifier("task.date")
+
+                    Picker("Повторять", selection: $repeatRule) {
+                        ForEach(CareRepeatRule.allCases) { rule in
+                            Text(rule.title).tag(rule)
+                        }
+                    }
+                    .accessibilityIdentifier("task.repeatRule")
+
+                    if repeatRule == .customDays {
+                        Stepper(value: $repeatInterval, in: 1...365) {
+                            Text(repeatRule.summary(interval: repeatInterval))
+                        }
+                        .accessibilityIdentifier("task.repeatInterval")
+                    }
+                } header: {
+                    Text("Когда")
+                } footer: {
+                    if task?.repeats == true {
+                        Text("Изменения применятся ко всем повторениям этого дела.")
+                    } else if repeatRule != .none {
+                        Text("Дело будет повторяться с выбранной даты. Выполнение отмечается отдельно для каждого дня.")
+                    }
                 }
 
                 Section {
@@ -92,9 +120,13 @@ struct CareTaskEditor: View {
                 } header: {
                     Text("Уведомление")
                 } footer: {
-                    Text(task?.isCompleted == true
-                         ? "Дело выполнено — уведомление отправляться не будет."
-                         : "Напоминание придёт в выбранное время в день дела.")
+                    if repeatRule != .none {
+                        Text("Напоминания придут в выбранное время в дни повторений. Выполненные и удалённые дела пропускаются.")
+                    } else {
+                        Text(singleOccurrenceIsCompleted
+                             ? "Дело выполнено — уведомление отправляться не будет."
+                             : "Напоминание придёт в выбранное время в день дела.")
+                    }
                 }
 
                 Section {
@@ -153,6 +185,11 @@ struct CareTaskEditor: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var singleOccurrenceIsCompleted: Bool {
+        guard let task else { return false }
+        return task.repeats ? task.isCompleted(on: date, calendar: calendar) : task.isCompleted
+    }
+
     @MainActor
     private func save() async {
         guard !isSaving else { return }
@@ -166,8 +203,8 @@ struct CareTaskEditor: View {
         if reminderEnabled {
             let clock = calendar.dateComponents([.hour, .minute], from: reminderTime)
             reminderAt = calendar.date(bySettingHour: clock.hour ?? 9, minute: clock.minute ?? 0, second: 0, of: day)
-            if task?.isCompleted != true {
-                guard let reminderAt, reminderAt > .now else {
+            if repeatRule != .none || !singleOccurrenceIsCompleted {
+                guard let reminderAt, repeatRule != .none || reminderAt > .now else {
                     showError(CareReminderError.dateInPast.localizedDescription)
                     return
                 }
@@ -181,7 +218,7 @@ struct CareTaskEditor: View {
             }
         }
 
-        if task?.isCompleted != true, let reminderAt, reminderAt <= .now {
+        if repeatRule == .none, !singleOccurrenceIsCompleted, let reminderAt, reminderAt <= .now {
             showError(CareReminderError.dateInPast.localizedDescription)
             return
         }
@@ -190,7 +227,7 @@ struct CareTaskEditor: View {
         savedTask.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         savedTask.plantName = plantName.trimmingCharacters(in: .whitespacesAndNewlines)
         savedTask.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
-        savedTask.day = day
+        savedTask.setSchedule(day: day, repeatRule: repeatRule, interval: repeatInterval, calendar: calendar)
         savedTask.kindRawValue = kind.rawValue
         savedTask.reminderAt = reminderAt
         if task == nil { modelContext.insert(savedTask) }
@@ -203,11 +240,13 @@ struct CareTaskEditor: View {
             return
         }
 
-        onSave(day)
+        let selectedDay = task != nil && savedTask.occurs(on: occurrenceDate, calendar: calendar)
+            ? calendar.startOfDay(for: occurrenceDate) : day
+        onSave(selectedDay)
         do {
-            try await CareReminderService.shared.update(savedTask.reminderPlan)
+            let tasks = try modelContext.fetch(FetchDescriptor<CareTask>())
+            try await CareReminderService.shared.synchronize(tasks)
         } catch {
-            CareReminderService.shared.cancel(savedTask.id)
             savedDespiteReminderError = true
             showError("Дело сохранено, но уведомление запланировать не удалось. Открой дело и сохрани его ещё раз.")
             return
